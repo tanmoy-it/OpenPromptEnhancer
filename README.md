@@ -45,8 +45,8 @@ You can copy it, or create a junction while developing:
 
 ```powershell
 New-Item -ItemType Junction `
-  -Path "F:\ComfyUI_windows_portable_nvidia\ComfyUI_windows_portable\ComfyUI\custom_nodes\OpenPromptEnhancer" `
-  -Target "F:\ComfyKaggle\OpenPromptEnhancer"
+  -Path "C:\ComfyUI_windows_portable\ComfyUI\custom_nodes\OpenPromptEnhancer" `
+  -Target "C:\dev\OpenPromptEnhancer"
 ```
 
 ## Configure the API key
@@ -251,9 +251,9 @@ Environment placeholders use `${NAME}`. A missing variable produces a clear warn
 Run the unit tests with the ComfyUI Python (or any Python 3.10+ with `aiohttp`):
 
 ```powershell
-$env:PYTHONPATH = "F:\ComfyKaggle"
+cd OpenPromptEnhancer
 $env:OPENPROMPTENHANCER_NO_PREFETCH = "1"
-python -m unittest discover -s OpenPromptEnhancer/tests -t .
+python -m unittest discover -s tests -t .
 ```
 
 The suite uses a local mock OpenAI server; it does not call a real provider and needs no key. It covers model filtering, caching, auth headers, session headers, parameter fallbacks, node validation, and output shape.
@@ -261,13 +261,13 @@ The suite uses a local mock OpenAI server; it does not call a real provider and 
 Live model-list check (no key required for OpenCode's public catalog):
 
 ```powershell
-python OpenPromptEnhancer/smoke_test.py
+python smoke_test.py
 ```
 
 Live chat check (uses your configured key):
 
 ```powershell
-python OpenPromptEnhancer/smoke_test.py --chat
+python smoke_test.py --chat
 ```
 
 ## Limitations
