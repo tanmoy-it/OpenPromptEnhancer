@@ -75,7 +75,9 @@ def main() -> int:
     if not args.chat:
         return 0
 
-    model = args.model or models[0]["id"]
+    preferred = str(provider.get("default_model") or "").strip()
+    available_ids = {model["id"] for model in models}
+    model = args.model or (preferred if preferred in available_ids else models[0]["id"])
     print(f"\nCalling {model} ...")
     try:
         text = asyncio.run(
