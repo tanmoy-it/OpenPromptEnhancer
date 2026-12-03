@@ -187,7 +187,7 @@ Each entry under `providers`:
 | `default_model` | `""` | Preferred initial model. Falls back to the first fetched model. |
 | `timeout_seconds` | `120` | Total chat request timeout. |
 | `models_timeout_seconds` | `15` | Model-list request timeout. |
-| `user_agent` | `ComfyUI-OpenPromptEnhancer/0.1.0` | Custom User-Agent. |
+| `user_agent` | `ComfyUI-OpenPromptEnhancer/0.1.1` | Custom User-Agent. |
 | `extra_headers` | `{}` | Extra HTTP headers, if a gateway requires them. |
 | `session_header` | `""` | Header name for session routing (OpenCode Go uses `x-opencode-session`). |
 | `session_id` | `""` | Explicit session value, or `auto` to generate and persist one. |
