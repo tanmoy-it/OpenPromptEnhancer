@@ -88,7 +88,7 @@ def main() -> int:
                 system_prompt=args.system,
                 prompt=args.prompt,
                 temperature=0.7,
-                max_tokens=128,
+                max_tokens=512,
                 config_path_override=config_file,
             )
         )
