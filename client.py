@@ -282,6 +282,15 @@ def _models_from_config(provider: dict[str, Any]) -> list[dict[str, str]]:
         return []
 
 
+def _effective_api_key(
+    provider: dict[str, Any], api_key_override: str | None
+) -> str:
+    """Return the in-memory session key, or the config/environment key."""
+    if api_key_override is not None:
+        return str(api_key_override).strip()
+    return resolve_api_key(provider, required=False)
+
+
 def _cache_key(
     path: Path, provider_name: str, provider: dict[str, Any], api_key: str
 ) -> str:
@@ -320,11 +329,12 @@ def _load_cache_entry(
     provider_name: str,
     provider: dict[str, Any],
     api_key: str,
+    memory_only: bool = False,
 ) -> dict[str, Any] | None:
     key = _cache_key(path, provider_name, provider, api_key)
     with _cache_lock:
         entry = _memory_cache.get(key)
-        if entry is None:
+        if entry is None and not memory_only:
             entry = _read_cache_file(path).get(key)
             if isinstance(entry, dict):
                 _memory_cache[key] = entry
@@ -341,7 +351,13 @@ def _save_cache_entry(
     path: Path,
     key: str,
     entry: dict[str, Any],
+    persist: bool = True,
 ) -> None:
+    if not persist:
+        with _cache_lock:
+            _memory_cache[key] = entry
+        return
+
     with _cache_lock:
         _memory_cache[key] = entry
         entries = _read_cache_file(path)
@@ -356,11 +372,15 @@ def get_cached_models(
     provider_name: str,
     provider: dict[str, Any],
     config_path_override: str | Path | None = None,
+    api_key_override: str | None = None,
 ) -> list[dict[str, str]]:
     """Return cached or configured models without making a network call."""
     path = models_cache_path(config_path_override)
-    api_key = resolve_api_key(provider, required=False, warn=False)
-    entry = _load_cache_entry(path, provider_name, provider, api_key)
+    api_key = _effective_api_key(provider, api_key_override)
+    ephemeral = api_key_override is not None
+    entry = _load_cache_entry(
+        path, provider_name, provider, api_key, memory_only=ephemeral
+    )
     if entry is not None:
         return entry["models"]
 
@@ -375,17 +395,26 @@ def fetch_models_cached(
     provider: dict[str, Any],
     config_path_override: str | Path | None = None,
     force: bool = False,
+    api_key_override: str | None = None,
+    persist: bool = True,
 ) -> list[dict[str, str]]:
-    """Return the provider's chat models, using a 10-minute disk cache.
+    """Return the provider's chat models, using a 10-minute cache.
 
-    On a failed refresh, stale cache is used before the configured fallback.
+    Session-key requests are memory-only: an override key is never hashed into
+    the on-disk model cache. Config/environment keys keep the disk cache.
     """
     path = models_cache_path(config_path_override)
-    api_key = resolve_api_key(provider, required=False)
+    api_key = _effective_api_key(provider, api_key_override)
+    # Any caller-supplied key is treated as ephemeral, even if persist was
+    # accidentally left True.
+    persistent = bool(persist and api_key_override is None)
+    memory_only = not persistent
     session_id = resolve_session_id(
         provider_name, provider, config_path_override=config_path_override
     )
-    entry = _load_cache_entry(path, provider_name, provider, api_key)
+    entry = _load_cache_entry(
+        path, provider_name, provider, api_key, memory_only=memory_only
+    )
 
     now = time.time()
     fresh = bool(
@@ -417,7 +446,7 @@ def fetch_models_cached(
             "fetched_at": now,
             "models": models,
         }
-        _save_cache_entry(path, key, entry)
+        _save_cache_entry(path, key, entry, persist=persistent)
         log.info(
             "Fetched %d chat models for provider %s", len(models), provider_name
         )
@@ -443,12 +472,17 @@ def fetch_models_cached(
         raise
 
 
-def list_models_for_ui(config: dict[str, Any]) -> list[str]:
+def list_models_for_ui(
+    config: dict[str, Any], api_key_override: str | None = None
+) -> list[str]:
     """Model IDs for the ComfyUI combo. Never raises or makes a network call."""
     try:
         provider_name, provider = _active_from_config(config)
         models = get_cached_models(
-            provider_name, provider, config_path_override=config.get("_path")
+            provider_name,
+            provider,
+            config_path_override=config.get("_path"),
+            api_key_override=api_key_override,
         )
         return [item["id"] for item in models if item.get("id")]
     except Exception as exc:
@@ -460,9 +494,15 @@ def configured_or_cached_models(
     provider_name: str,
     provider: dict[str, Any],
     config_path_override: str | Path | None = None,
+    api_key_override: str | None = None,
 ) -> list[dict[str, str]]:
     """Fallback list used by the refresh route after a failed fetch."""
-    return get_cached_models(provider_name, provider, config_path_override)
+    return get_cached_models(
+        provider_name,
+        provider,
+        config_path_override,
+        api_key_override=api_key_override,
+    )
 
 
 def _active_from_config(config: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -679,6 +719,7 @@ async def chat_completion(
     temperature: float | None = 0.7,
     max_tokens: int | None = 1024,
     config_path_override: str | Path | None = None,
+    api_key_override: str | None = None,
 ) -> str:
     """Send one non-streaming chat completion and return the text."""
     base_url = str(provider.get("base_url") or "").strip().rstrip("/")
@@ -692,7 +733,7 @@ async def chat_completion(
     if not prompt.strip():
         raise ApiError("The prompt is empty.")
 
-    api_key = resolve_api_key(provider, required=False)
+    api_key = _effective_api_key(provider, api_key_override)
     session_id = resolve_session_id(
         provider_name, provider, config_path_override=config_path_override
     )

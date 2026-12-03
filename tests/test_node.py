@@ -22,6 +22,10 @@ from OpenPromptEnhancer import (  # noqa: E402
     PromptEnhancer,
 )
 from OpenPromptEnhancer.client import ApiError  # noqa: E402
+from OpenPromptEnhancer.session_keys import (  # noqa: E402
+    clear_session_key,
+    set_session_key,
+)
 
 
 class NodeTests(unittest.TestCase):
@@ -31,6 +35,7 @@ class NodeTests(unittest.TestCase):
         self.dir = Path(self.temp.name)
         self.config_file = self.dir / "config.json"
         self.write_config(models=["fallback-model"])
+        clear_session_key("mock")
 
         self.env = patch.dict(
             os.environ,
@@ -41,6 +46,10 @@ class NodeTests(unittest.TestCase):
         )
         self.env.start()
         self.addCleanup(self.env.stop)
+
+    def tearDown(self):
+        clear_session_key("mock")
+        super().tearDown()
 
     def write_config(self, models, default_model=""):
         self.config_file.write_text(
@@ -161,6 +170,20 @@ class NodeTests(unittest.TestCase):
                 )
             )
         self.assertEqual(mocked.await_args.kwargs["model"], "custom-model")
+
+    def test_enhance_passes_session_key_to_client(self):
+        set_session_key("mock", "session-key")
+        node = PromptEnhancer()
+        with patch(
+            "OpenPromptEnhancer.chat_completion",
+            new=AsyncMock(return_value="enhanced"),
+        ) as mocked:
+            asyncio.run(
+                node.enhance("sys", "a cat", "fallback-model", 0.7, 64, 1)
+            )
+        self.assertEqual(
+            mocked.await_args.kwargs["api_key_override"], "session-key"
+        )
 
     def test_enhance_wraps_api_errors(self):
         node = PromptEnhancer()

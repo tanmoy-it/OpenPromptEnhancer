@@ -18,6 +18,8 @@ class MockState:
         self.models_error = "models unavailable"
         self.chat_status = 200
         self.chat_error = "chat unavailable"
+        self.chat_require_auth = False
+        self.chat_expected_auth = ""
         self.chat_content_parts = False
         self.system_reject_once = False
         self.max_tokens_reject_once = False
@@ -108,6 +110,12 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path != "/v1/chat/completions":
             self._send(404, {"error": {"message": "not found"}})
+            return
+
+        if state.chat_require_auth and self.headers.get(
+            "Authorization"
+        ) != f"Bearer {state.chat_expected_auth}":
+            self._send(401, {"error": {"message": "invalid chat key"}})
             return
 
         messages = (payload or {}).get("messages") or []
@@ -218,10 +226,17 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Run the mock OpenAI server.")
     parser.add_argument("--port", type=int, default=8198)
+    parser.add_argument(
+        "--require-chat-key",
+        default="",
+        help="Require this bearer token for chat completions.",
+    )
     args = parser.parse_args()
 
     server = MockHTTPServer(("127.0.0.1", args.port), _Handler)
     server.state = MockState()
+    server.state.chat_require_auth = bool(args.require_chat_key)
+    server.state.chat_expected_auth = args.require_chat_key
     print(f"Mock OpenAI server on http://127.0.0.1:{args.port}", flush=True)
     try:
         server.serve_forever()

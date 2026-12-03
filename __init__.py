@@ -1,8 +1,9 @@
 """ComfyUI prompt enhancer for OpenAI-compatible APIs.
 
 The node sends one system prompt and one user prompt to the active provider and
-returns the enhanced text. API keys are read from a server-side config file, so
-they never enter a workflow or an exported image.
+returns the enhanced text. API keys can be entered on the node for the current
+session, kept in server memory only, or read from a server-side config file.
+They never enter a workflow or an exported image.
 """
 
 from __future__ import annotations
@@ -26,6 +27,11 @@ from .config import (
     get_active_provider,
     load_config,
 )
+from .session_keys import (
+    clear_session_key,
+    get_session_key,
+    set_session_key,
+)
 from .version import __version__
 
 log = logging.getLogger("OpenPromptEnhancer")
@@ -33,6 +39,8 @@ log = logging.getLogger("OpenPromptEnhancer")
 NODE_CLASS = "OpenPromptEnhancer"
 NODE_DISPLAY_NAME = "Prompt Enhancer (OpenAI Compatible)"
 MODELS_ROUTE = "/oprompten/models"
+SESSION_ROUTE = "/oprompten/session"
+SESSION_KEY_ROUTE = "/oprompten/session-key"
 NO_MODELS_PLACEHOLDER = "(no models - check config.json)"
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -50,8 +58,9 @@ def _model_options() -> tuple[list[str], str]:
     """Return (model IDs, default model) without blocking on the network."""
     try:
         config = load_config()
-        _, provider = get_active_provider(config)
-        models = list_models_for_ui(config)
+        provider_name, provider = get_active_provider(config)
+        ephemeral = get_session_key(provider_name) or None
+        models = list_models_for_ui(config, api_key_override=ephemeral)
         if not models:
             return [NO_MODELS_PLACEHOLDER], NO_MODELS_PLACEHOLDER
         preferred = str(provider.get("default_model") or "").strip()
@@ -70,8 +79,9 @@ class PromptEnhancer:
     DESCRIPTION = (
         "Sends a system prompt and a user prompt to your active "
         "OpenAI-compatible provider, then returns the enhanced text. "
-        "Models are fetched from the provider; the API key stays in "
-        "config.json or an environment variable."
+        "Models are fetched from the provider. Enter an API key on the node "
+        "for the current ComfyUI session, or keep it in config.json or an "
+        "environment variable."
     )
 
     @classmethod
@@ -177,8 +187,9 @@ class PromptEnhancer:
             return "Select a model or enter a model_override."
         if model == NO_MODELS_PLACEHOLDER:
             return (
-                "No models are available. Set the API key in config.json, "
-                "fix the provider URL, or use model_override."
+                "No models are available. Enter a session key on the node, "
+                "set the API key in config.json, fix the provider URL, or use "
+                "model_override."
             )
         return True
 
@@ -210,6 +221,7 @@ class PromptEnhancer:
         try:
             config = load_config()
             provider_name, provider = get_active_provider(config)
+            ephemeral = get_session_key(provider_name) or None
             enhanced = await chat_completion(
                 provider_name=provider_name,
                 provider=provider,
@@ -219,6 +231,7 @@ class PromptEnhancer:
                 temperature=float(temperature),
                 max_tokens=int(max_tokens),
                 config_path_override=Path(config["_path"]),
+                api_key_override=ephemeral,
             )
         except (ConfigError, ApiError) as exc:
             raise RuntimeError(f"OpenPromptEnhancer: {exc}") from exc
@@ -235,7 +248,7 @@ class PromptEnhancer:
 # -- HTTP route for the frontend's Refresh models button --------------------
 
 
-def _register_models_route() -> bool:
+def _register_routes() -> bool:
     global _routes_registered
     if _routes_registered:
         return True
@@ -253,31 +266,30 @@ def _register_models_route() -> bool:
             return False
 
         try:
-            instance.routes.get(MODELS_ROUTE)(_models_handler)
-        except Exception as exc:
-            # A second import can happen during development/reload. If the
-            # route already exists, it is still usable.
+            existing = {
+                getattr(getattr(route, "resource", None), "canonical", "")
+                for route in instance.routes.routes()
+            }
+        except Exception:
+            existing = set()
+
+        for method, path, handler in _route_table():
+            if path in existing:
+                continue
             try:
-                existing = {
-                    getattr(getattr(route, "resource", None), "canonical", "")
-                    for route in instance.routes.routes()
-                }
-            except Exception:
-                existing = set()
-            if MODELS_ROUTE in existing:
-                _routes_registered = True
-                return True
-            log.warning("Could not register %s: %s", MODELS_ROUTE, exc)
-            return False
+                getattr(instance.routes, method)(path)(handler)
+            except Exception as exc:
+                log.warning("Could not register %s %s: %s", method.upper(), path, exc)
+                return False
 
         _routes_registered = True
         return True
 
 
 def ensure_routes() -> bool:
-    """Register the model-refresh route, retrying if called before startup."""
+    """Register the UI routes, retrying if called before server startup."""
     try:
-        return _register_models_route()
+        return _register_routes()
     except Exception as exc:
         log.warning("OpenPromptEnhancer route registration failed: %s", exc)
         return False
@@ -295,22 +307,27 @@ async def _models_handler(request):
     try:
         config = load_config()
         provider_name, provider = get_active_provider(config)
+        ephemeral = get_session_key(provider_name) or None
         models = await asyncio.to_thread(
             fetch_models_cached,
             provider_name,
             provider,
             config_path_override=Path(config["_path"]),
             force=force,
+            api_key_override=ephemeral,
+            persist=ephemeral is None,
         )
     except Exception as exc:
         error = str(exc)[:600]
         try:
             config = load_config()
             provider_name, provider = get_active_provider(config)
+            ephemeral = get_session_key(provider_name) or None
             models = configured_or_cached_models(
                 provider_name,
                 provider,
                 config_path_override=Path(config["_path"]),
+                api_key_override=ephemeral,
             )
         except Exception:
             models = []
@@ -329,6 +346,89 @@ async def _models_handler(request):
     }
     return web.json_response(
         payload, headers={"Cache-Control": "no-store"}
+    )
+
+
+async def _session_handler(request):
+    from aiohttp import web
+
+    try:
+        config = load_config()
+        provider_name, _ = get_active_provider(config)
+        return web.json_response(
+            {
+                "provider": provider_name,
+                "has_key": bool(get_session_key(provider_name)),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+    except Exception as exc:
+        return web.json_response(
+            {
+                "provider": "",
+                "has_key": False,
+                "error": str(exc)[:600],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+async def _session_key_handler(request):
+    from aiohttp import web
+
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response(
+            {"error": "Invalid JSON body."},
+            status=400,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    if not isinstance(data, dict):
+        return web.json_response(
+            {"error": "Expected a JSON object."},
+            status=400,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    api_key = str(data.get("api_key") or "").strip()
+    if len(api_key) > 8192 or "\n" in api_key or "\r" in api_key:
+        return web.json_response(
+            {"error": "Invalid API key format."},
+            status=400,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    try:
+        config = load_config()
+        provider_name, _ = get_active_provider(config)
+    except Exception as exc:
+        return web.json_response(
+            {"error": str(exc)[:600]},
+            status=400,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    # An empty key clears the session entry. The key is never logged or echoed.
+    if api_key:
+        set_session_key(provider_name, api_key)
+    else:
+        clear_session_key(provider_name)
+    return web.json_response(
+        {
+            "provider": provider_name,
+            "has_key": bool(api_key),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _route_table() -> tuple[tuple[str, str, object], ...]:
+    return (
+        ("get", MODELS_ROUTE, _models_handler),
+        ("get", SESSION_ROUTE, _session_handler),
+        ("post", SESSION_KEY_ROUTE, _session_key_handler),
     )
 
 

@@ -11,7 +11,8 @@ system prompt + prompt + model  ->  /chat/completions  ->  enhanced prompt
 ## Features
 
 - Model dropdown populated from the provider's `/v1/models`, with a **Refresh models** button.
-- Server-side API key storage: keys never enter a workflow or an exported image.
+- **Ephemeral session key field on the node**: paste a key, click Set, and it lives in ComfyUI's server memory only. It is excluded from the workflow, API prompt, config, and model cache, and it disappears when ComfyUI restarts.
+- Optional persistent fallback via `config.json` or an environment variable; the session key takes precedence.
 - One active provider at a time, selected in `config.json`; presets for OpenCode Go, OpenCode Console, OpenAI, OpenRouter, and a custom endpoint.
 - System prompt and user prompt as multiline inputs; connect them from other nodes if you want.
 - Async HTTP calls, so long generations do not freeze the ComfyUI server.
@@ -53,9 +54,32 @@ New-Item -ItemType Junction `
 
 On first start, the node creates `config.json` from `config.example.json`. The default active provider is **OpenCode Go**.
 
-### Option A: environment variable (recommended)
+There are three ways to provide the key. The **session key field on the node** takes precedence while it is set.
 
-Set `OPENCODE_API_KEY` before launching ComfyUI.
+### Option A: session key field on the node (ephemeral)
+
+This is the recommended option for a local, single-user ComfyUI.
+
+1. Add **Prompt Enhancer (OpenAI Compatible)**.
+2. Paste your API key into the **API key (session only)** password field on the node.
+3. Click **Set**. The status changes to `Session key set`.
+4. The node refreshes the model list with that key.
+
+How it behaves:
+
+- The key is sent to your **local ComfyUI server** and kept only in its RAM.
+- It is **not written** to `config.json`, `state.json`, `models_cache.json`, the workflow, the API prompt, or PNG metadata.
+- The input field is cleared after Set, so the key does not stay in the DOM.
+- It is **erased when ComfyUI restarts**, which is the "enter it again next time" behavior.
+- Click **Clear** to remove it immediately.
+- If you reload the browser without restarting ComfyUI, the server may still have the key; restart ComfyUI to force a fresh entry.
+- On a shared ComfyUI server, the session key is server-wide while set. Use this mode only for a local, single-user instance.
+
+Why is it not a normal ComfyUI input widget? Every normal widget value is serialized into the workflow and PNG metadata. This field is a small DOM control instead, deliberately excluded from serialization, and its value goes straight to the server's memory.
+
+### Option B: environment variable (persistent fallback)
+
+Set `OPENCODE_API_KEY` before launching ComfyUI. This is the best option for headless/API use or if you do not want to enter a key each time.
 
 PowerShell, current session only:
 
@@ -72,7 +96,7 @@ setx OPENCODE_API_KEY "oc_sk_your_key_here"
 
 Close and reopen the terminal (or restart Windows) after `setx`, then start ComfyUI.
 
-### Option B: put the key in `config.json`
+### Option C: put the key in `config.json`
 
 Edit `config.json` and replace the placeholder:
 
@@ -86,16 +110,17 @@ with your literal key:
 "api_key": "oc_sk_your_key_here"
 ```
 
-`config.json` is ignored by Git. **Never put an API key in a node widget**: ComfyUI serializes widget values into workflow JSON and PNG metadata.
+`config.json` is ignored by Git. **Never put a key in a normal ComfyUI input widget**: ComfyUI serializes widget values into workflow JSON and PNG metadata. The node's dedicated session field is the exception because it is a non-serialized DOM control backed by server memory.
 
 ## Use
 
 1. Add **Prompt Enhancer (OpenAI Compatible)** from the `prompt` category.
-2. Write your master instructions in `system_prompt`. The default is an image-prompt enhancer; replace it with your own instructions.
-3. Put the text you want to improve in `prompt`.
-4. Pick a model from the dropdown. The list comes from the active provider. Click **Refresh models** after changing the key or provider.
-5. Queue the prompt. The enhanced text appears on the node and on the `enhanced_prompt` output.
-6. Connect `enhanced_prompt` to a `CLIP Text Encode`, a text preview, or another node.
+2. Paste your API key into the node's **API key (session only)** field and click **Set**. See [Option A](#option-a-session-key-field-on-the-node-ephemeral). If you use config/env instead, skip this.
+3. Write your master instructions in `system_prompt`. The default is an image-prompt enhancer; replace it with your own instructions.
+4. Put the text you want to improve in `prompt`.
+5. Pick a model from the dropdown. The list comes from the active provider. Setting the key or clicking **Refresh models** updates it.
+6. Queue the prompt. The enhanced text appears on the node and on the `enhanced_prompt` output.
+7. Connect `enhanced_prompt` to a `CLIP Text Encode`, a text preview, or another node.
 
 ### `seed`
 
@@ -187,7 +212,7 @@ Each entry under `providers`:
 | `default_model` | `""` | Preferred initial model. Falls back to the first fetched model. |
 | `timeout_seconds` | `120` | Total chat request timeout. |
 | `models_timeout_seconds` | `15` | Model-list request timeout. |
-| `user_agent` | `ComfyUI-OpenPromptEnhancer/0.1.1` | Custom User-Agent. |
+| `user_agent` | `ComfyUI-OpenPromptEnhancer/0.2.0` | Custom User-Agent. |
 | `extra_headers` | `{}` | Extra HTTP headers, if a gateway requires them. |
 | `session_header` | `""` | Header name for session routing (OpenCode Go uses `x-opencode-session`). |
 | `session_id` | `""` | Explicit session value, or `auto` to generate and persist one. |
@@ -196,27 +221,33 @@ Each entry under `providers`:
 
 Environment placeholders use `${NAME}`. A missing variable produces a clear warning and no Authorization header; the provider will usually answer with 401.
 
+A session key entered on the node overrides the provider's `api_key` for the lifetime of the ComfyUI process. If no session key is set, the config/environment key is used.
+
 ## Security
 
-- API keys are read **on the ComfyUI server**. They are never sent to the browser.
+- A **session key** is held in ComfyUI server RAM only. It is not written to `config.json`, `state.json`, `models_cache.json`, workflows, API prompts, or PNG metadata, and it disappears when ComfyUI restarts.
+- The session key is sent from your browser to your **local ComfyUI server**; the server stores it in memory. If ComfyUI is exposed beyond localhost, use HTTPS and a trusted network.
+- The session key is server-wide while set. Use it only on a local, single-user ComfyUI.
+- Config/environment keys are read **on the server** and are never returned to the browser. The node's routes return model metadata and session status only, never the key or headers.
 - `config.json`, `state.json`, and `models_cache.json` are in `.gitignore`.
-- The node's refresh endpoint returns models only, never the key or headers.
 - `config.json` is plaintext. Restrict its permissions if other users share the machine.
 - Prompts and outputs are part of ComfyUI's workflow/history, like any text node. Do not put secrets in them.
-- If you share a workflow, the API key stays behind; the recipient needs their own `config.json`.
+- If you share a workflow, the API key stays behind; the recipient needs their own session key or `config.json`.
 
 ## Troubleshooting
 
 **The model dropdown says `(no models - check config.json)`**
 
-- The API key environment variable is missing, or the config is wrong. Check the ComfyUI console log.
+- Enter the key in the node's **API key (session only)** field and click **Set**, or set the config/environment key.
 - Click **Refresh models**.
 - Set a fallback in `providers.<name>.models`, or type a model ID into `model_override`.
 - Confirm `base_url` ends at the API root (usually `/v1`).
 
 **401 Unauthorized**
 
-- The key is missing, expired, or wrong.
+- No key is available, or the key is expired or wrong.
+- Enter the key in the node's session field and click **Set**, or set `OPENCODE_API_KEY` / `config.json`.
+- The node status line shows whether a session key is active; it does not display the key.
 - If using `${OPENCODE_API_KEY}`, make sure ComfyUI was launched from an environment where that variable exists.
 
 **403 Forbidden**
@@ -256,7 +287,7 @@ $env:OPENPROMPTENHANCER_NO_PREFETCH = "1"
 python -m unittest discover -s tests -t .
 ```
 
-The suite uses a local mock OpenAI server; it does not call a real provider and needs no key. It covers model filtering, caching, auth headers, session headers, parameter fallbacks, node validation, and output shape.
+The suite uses a local mock OpenAI server; it does not call a real provider and needs no key. It covers model filtering, disk/memory cache behavior, session-key precedence, auth headers, session headers, parameter fallbacks, node validation, and output shape.
 
 Live model-list check (no key required for OpenCode's public catalog):
 
@@ -275,6 +306,7 @@ python smoke_test.py --chat
 - Chat Completions only. Providers/models that exclusively use the OpenAI Responses API, Anthropic Messages, or Gemini's native API are not supported directly. OpenCode Console translates its text models to Chat Completions, so its catalog works.
 - Responses are not streamed; the node waits for the final text.
 - One active provider at a time. Change `active` in `config.json` to switch; no node dropdown for profiles yet.
+- The session key field is server-wide while ComfyUI is running and is intended for a local, single-user setup. Headless/API workflows should use the environment or config key.
 - No automatic retries after a timeout or ambiguous failure, to avoid duplicate charges. One retry is made for clearly rejected parameters (system role, `max_tokens`, temperature).
 - Model-list quality depends on the provider. Use `models`, `models_url`, or `model_override` when `/models` is missing or noisy.
 - Prompt text is sent to your chosen provider; check that provider's privacy and training terms.

@@ -171,6 +171,35 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("max_tokens", payload)
         self.assertEqual(payload["max_completion_tokens"], 64)
 
+    def test_chat_completion_uses_session_key_override(self):
+        self.chat(api_key_override="session-key")
+        posts = self.posts()
+        self.assertEqual(
+            self.header(posts[0], "Authorization"), "Bearer session-key"
+        )
+
+    def test_session_model_fetch_is_memory_only(self):
+        models = fetch_models_cached(
+            self.name,
+            self.provider,
+            config_path_override=self.config_file,
+            force=True,
+            api_key_override="session-key",
+            persist=False,
+        )
+        self.assertEqual([model["id"] for model in models], ["test-chat"])
+
+        get_requests = [
+            request for request in self.state.requests if request["method"] == "GET"
+        ]
+        self.assertEqual(
+            self.header(get_requests[0], "Authorization"), "Bearer session-key"
+        )
+        self.assertFalse(
+            (self.dir / "models_cache.json").exists(),
+            "ephemeral model lookups must not write a disk cache",
+        )
+
     def test_chat_completion_retries_after_system_rejection(self):
         self.state.system_reject_once = True
         text = self.chat()
