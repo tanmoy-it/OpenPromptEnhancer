@@ -1,0 +1,40 @@
+{
+  "active": "opencode-go",
+  "fetch_models_on_startup": true,
+  "providers": {
+    "opencode-go": {
+      "label": "OpenCode Go",
+      "base_url": "https://opencode.ai/inference/go/openai/v1",
+      "models_url": "https://opencode.ai/inference/go/v1/models",
+      "api_key": "${OPENCODE_API_KEY}",
+      "session_header": "x-opencode-session",
+      "session_id": "auto",
+      "default_model": "deepseek-v4.1-flash"
+    },
+    "opencode-console": {
+      "label": "OpenCode Console (pay-as-you-go)",
+      "base_url": "https://opencode.ai/inference/openai/v1",
+      "models_url": "https://opencode.ai/inference/v1/models",
+      "api_key": "${OPENCODE_API_KEY}"
+    },
+    "openai": {
+      "label": "OpenAI",
+      "base_url": "https://api.openai.com/v1",
+      "models_url": "https://api.openai.com/v1/models",
+      "api_key": "${OPENAI_API_KEY}"
+    },
+    "openrouter": {
+      "label": "OpenRouter",
+      "base_url": "https://openrouter.ai/api/v1",
+      "models_url": "https://openrouter.ai/api/v1/models",
+      "api_key": "${OPENROUTER_API_KEY}"
+    },
+    "custom": {
+      "label": "Custom OpenAI-compatible",
+      "base_url": "http://127.0.0.1:1234/v1",
+      "models_url": "",
+      "api_key": "",
+      "models": []
+    }
+  }
+}
